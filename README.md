@@ -164,3 +164,82 @@ Licensed under the [MIT License](LICENSE).
   - Beware: other community scripts send `30 01 00 30 …` as "SET_LED" to the
     wrong characteristic — that's misread protocol (0x01 is the *response*
     marker) and produces undefined behavior.
+
+## DualSense identity (Game Controller framework support)
+
+By default the virtual pad impersonates the wired Pro Controller 2
+(`057E:2069`), which Steam and SDL understand but Apple's Game Controller
+framework does not. Building the driver with `VPAD_IDENTITY_DUALSENSE: 1` in
+`VirtualPad/project.yml` presents the pad as a Sony DualSense over USB
+(`054C:0CE6`) instead, a controller macOS supports natively, so it also shows
+up in System Settings > Game Controllers, native Mac games and browsers.
+Bump `CFBundleVersion` in `Dext/Info.plist` when switching, rebuild, and
+re-run the host app. `procon2 bridge` detects the installed identity on its
+own.
+
+What the bridge does in DualSense mode:
+
+- Buttons, D-pad (as a hat), and sticks. Sticks use the controller's own
+  factory or user calibration, read from flash over BLE, with nominal values
+  as a fallback.
+- Gyro and accelerometer forwarding (IMU feature bit enabled over BLE, axes
+  and scale converted to the DualSense layout). `--no-imu` turns it off.
+- Battery level and charging state from the Pro report's power byte.
+- Rumble: DualSense motor levels are translated into Switch 2 HD rumble frames.
+
+Button mapping is positional: B is Cross, A is Circle, Y is Square, X is
+Triangle, Minus is Create, Plus is Options, Home is PS, Capture is the
+touchpad click, C is mute. GL/GR are sent on the DualSense Edge paddle bits,
+which standard DualSense hosts ignore; remap them to use them.
+
+### Button remapping
+
+Remap buttons with `--map` on `procon2 bridge` (either identity), or
+persistently in `~/.config/procon2/remap.json` (`--map` overrides the file per
+button):
+
+```
+procon2 bridge --map GL=LStick,GR=RStick      # paddles as stick clicks
+procon2 bridge --map A=B,B=A,X=Y,Y=X          # label-based face buttons
+procon2 remap                                 # show active remap and names
+```
+
+```json
+{ "GL": "LStick", "GR": "RStick", "C": "none" }
+```
+
+Names are the Pro Controller 2 labels (`a b x y l r zl zr minus plus home
+capture c lstick rstick up down left right gl gr`), `none` disables a button,
+and `A&B` presses two targets at once.
+
+### BLE input reports: one stream at a time
+
+The controller exposes two input reports over BLE, the common report `0x05`
+(`AB7DE9BE-...-7FD2`) and its own report `0x09` (`7492866C-...-C0F8`), but it
+streams only one. Once the `0x09` characteristic is subscribed, `0x05` sends a
+frame or two and goes silent (observed on a retail Pro Controller 2, December
+2026 firmware), and the select-input-report command (`0x03`/`0x0A`) is
+acknowledged but has no effect over BLE. Since the bridge reads `0x05`, it now
+subscribes to every notify characteristic except `0x09`. `0x05` is also the
+report whose motion block has a documented layout; the 40-byte packed motion
+block in `0x09` is not decoded. In DualSense mode the bridge falls back to
+`0x09` (buttons and sticks, no motion) if `0x05` does not stream, and reads
+`0x09` occasionally for its power byte: `[1]` bit 0 external power, bit 1
+charging, bits 2-5 level 0-9. The voltage field at `0x1F` of report `0x05`
+did not track charge on the test unit.
+
+### Diagnostics
+
+- `procon2 bridge --debug` prints per-second report rates, raw frames and
+  command replies.
+- `procon2 padtest` injects synthetic input into the virtual pad and counts
+  what the system delivers back; no controller needed.
+- `procon2 padwatch` shows what the virtual pad is reporting right now.
+- `procon2 selftest` prints deterministic encoder output for checking the
+  translation without hardware.
+
+Protocol sources for this work: ndeadly/switch2_controller_research (report
+layout, feature flags, flash commands), SDL's `SDL_hidapi_switch2.c` and
+`SDL_hidapi_ps5.c` (calibration, axis conventions, HD rumble packing),
+trevlars/switch2-controllers-linux (subscribing to report `0x05` alone), and
+JoyCon2Mac (DualSense emulation approach).

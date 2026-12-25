@@ -18,26 +18,55 @@ final class VirtualPadClient {
     private var lastRumbleSeq: UInt64 = 0
     var onRumble: (([UInt8]) -> Void)?
 
+    /// Which controller the installed driver extension impersonates.
+    enum Identity {
+        case dualSense
+        case proController2
+
+        var name: String {
+            switch self {
+            case .dualSense: return "DualSense Wireless Controller"
+            case .proController2: return "Switch 2 Pro Controller"
+            }
+        }
+
+        var ids: (vendor: Int, product: Int) {
+            switch self {
+            case .dualSense: return (DualSense.vendorID, DualSense.productID)
+            case .proController2: return (ProCon2.vendorID, ProCon2.ProductID.proController2.rawValue)
+            }
+        }
+    }
+
+    private(set) var identity: Identity = .dualSense
+
     func connect() throws {
-        let manager = IOHIDManagerCreate(kCFAllocatorDefault, IOOptionBits(kIOHIDOptionsTypeNone))
-        // The virtual pad is distinguished from the real wired controller by
-        // its serial number.
-        IOHIDManagerSetDeviceMatching(manager, [
-            kIOHIDVendorIDKey: ProCon2.vendorID,
-            kIOHIDProductIDKey: ProCon2.ProductID.proController2.rawValue,
-            kIOHIDSerialNumberKey: "procon2-virtual",
-        ] as CFDictionary)
-        IOHIDManagerOpen(manager, IOOptionBits(kIOHIDOptionsTypeNone))
-        guard let device = (IOHIDManagerCopyDevices(manager) as? Set<IOHIDDevice>)?.first else {
-            IOHIDManagerClose(manager, IOOptionBits(kIOHIDOptionsTypeNone))
-            throw ProcError("Virtual gamepad not found. Is the driver extension activated? " +
-                            "(Run /Applications/ProCon2VirtualPad.app once and approve it.)")
+        // The virtual pad is distinguished from real hardware by its serial
+        // number. The identity is baked into the driver at build time, so
+        // probe for each one.
+        for candidate in [Identity.dualSense, .proController2] {
+            let manager = IOHIDManagerCreate(kCFAllocatorDefault, IOOptionBits(kIOHIDOptionsTypeNone))
+            IOHIDManagerSetDeviceMatching(manager, [
+                kIOHIDVendorIDKey: candidate.ids.vendor,
+                kIOHIDProductIDKey: candidate.ids.product,
+                kIOHIDSerialNumberKey: "procon2-virtual",
+            ] as CFDictionary)
+            IOHIDManagerOpen(manager, IOOptionBits(kIOHIDOptionsTypeNone))
+            guard let device = (IOHIDManagerCopyDevices(manager) as? Set<IOHIDDevice>)?.first else {
+                IOHIDManagerClose(manager, IOOptionBits(kIOHIDOptionsTypeNone))
+                continue
+            }
+            guard IOHIDDeviceOpen(device, IOOptionBits(kIOHIDOptionsTypeNone)) == kIOReturnSuccess else {
+                IOHIDManagerClose(manager, IOOptionBits(kIOHIDOptionsTypeNone))
+                throw ProcError("Could not open the virtual gamepad device.")
+            }
+            self.manager = manager
+            self.device = device
+            self.identity = candidate
+            return
         }
-        guard IOHIDDeviceOpen(device, IOOptionBits(kIOHIDOptionsTypeNone)) == kIOReturnSuccess else {
-            throw ProcError("Could not open the virtual gamepad device.")
-        }
-        self.manager = manager
-        self.device = device
+        throw ProcError("Virtual gamepad not found. Is the driver extension activated? " +
+                        "(Run /Applications/ProCon2VirtualPad.app once and approve it.)")
     }
 
     /// Inject one full input report (starting with its report-ID byte).
@@ -49,6 +78,32 @@ final class VirtualPadClient {
         for (i, b) in report.prefix(64).enumerated() { buf[1 + i] = b }
         return IOHIDDeviceSetReport(device, kIOHIDReportTypeFeature, Self.controlReportID,
                                     buf, buf.count) == kIOReturnSuccess
+    }
+
+    /// Like postInputReport, but returns the raw IOReturn for diagnostics.
+    func postInputReportStatus(_ report: [UInt8]) -> IOReturn {
+        guard let device else { return kIOReturnNotOpen }
+        var buf = [UInt8](repeating: 0, count: 65)
+        buf[0] = UInt8(Self.controlReportID)
+        for (i, b) in report.prefix(64).enumerated() { buf[1 + i] = b }
+        return IOHIDDeviceSetReport(device, kIOHIDReportTypeFeature, Self.controlReportID, buf, buf.count)
+    }
+
+    /// Count input reports the system delivers from the virtual pad.
+    private var inputBuffer = [UInt8](repeating: 0, count: 128)
+    var inputReportsSeen = 0
+    var lastInputReport: [UInt8] = []
+
+    func startCountingInputReports() {
+        guard let device else { return }
+        let context = Unmanaged.passUnretained(self).toOpaque()
+        IOHIDDeviceRegisterInputReportCallback(device, &inputBuffer, inputBuffer.count, { context, _, _, _, _, report, length in
+            guard let context else { return }
+            let me = Unmanaged<VirtualPadClient>.fromOpaque(context).takeUnretainedValue()
+            me.inputReportsSeen += 1
+            me.lastInputReport = Array(UnsafeBufferPointer(start: report, count: min(length, 56)))
+        }, context)
+        IOHIDDeviceScheduleWithRunLoop(device, CFRunLoopGetCurrent(), CFRunLoopMode.defaultMode.rawValue)
     }
 
     /// Poll for new rumble data; calls onRumble when a fresh report arrived.

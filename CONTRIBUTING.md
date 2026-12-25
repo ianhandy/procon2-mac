@@ -29,9 +29,17 @@ cp -R build/Release/ProCon2VirtualPad.app /Applications/
 open /Applications/ProCon2VirtualPad.app   # then approve in System Settings
 ```
 
-Change the bundle identifiers in `VirtualPad/project.yml`,
-`VirtualPad/Dext/Info.plist`, and `VirtualPad/HostApp/main.swift` to your own
-prefix before signing.
+Change the bundle identifiers in `VirtualPad/project.yml` and
+`VirtualPad/HostApp/main.swift` to your own prefix before signing
+(`Dext/Info.plist` picks its identifiers up from the build settings). If
+`xcodebuild` reports that your team has no devices, build once with
+`-scheme ProCon2VirtualPad -destination 'platform=macOS'
+-allowProvisioningDeviceRegistration` so this Mac is registered and included
+in the DriverKit provisioning profile; a driver whose profile lacks the Mac is
+rejected at launch with "Security policy issue".
+
+To build the DualSense identity instead of the Pro Controller 2 one, set
+`VPAD_IDENTITY_DUALSENSE: 1` in `VirtualPad/project.yml` (see the README).
 
 ## Testing
 
@@ -65,9 +73,10 @@ ship in the CLI:
 
 ## Open work
 
-See the README roadmap. Currently: gyro/IMU forwarding over the wireless
-bridge, battery level reporting, and Joy-Con 2 / NSO GameCube controller
-support (the USB enabler already matches their PIDs; the rest is untested).
+See the README roadmap. Currently: gyro/IMU forwarding and battery reporting
+for the Pro Controller 2 identity (the DualSense identity has both), decoding
+the packed motion block of report `0x09`, and Joy-Con 2 / NSO GameCube
+controller support (the USB enabler already matches their PIDs; the rest is untested).
 
 ## Code style
 
