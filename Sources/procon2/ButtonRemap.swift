@@ -96,6 +96,60 @@ struct ButtonRemap {
         return remap
     }
 
+    /// The rule for one physical button: nil when it has none, an empty
+    /// set when it is disabled.
+    func target(for source: SW2Buttons) -> SW2Buttons? {
+        table[source.rawValue]
+    }
+
+    /// Set (or with nil, remove) the rule for one physical button.
+    mutating func setRule(_ source: SW2Buttons, target: SW2Buttons?) {
+        if let target {
+            table[source.rawValue] = target
+            sources.insert(source)
+        } else {
+            table[source.rawValue] = nil
+            sources.remove(source)
+        }
+    }
+
+    mutating func removeAll() {
+        table.removeAll()
+        sources = []
+    }
+
+    private static func key(for button: SW2Buttons) -> String {
+        names.first { $0.1 == button }?.0 ?? "?"
+    }
+
+    /// The rules as name pairs, e.g. ["gl": "lstick", "c": "none"].
+    var dictionary: [String: String] {
+        var json: [String: String] = [:]
+        for (raw, target) in table {
+            let parts = Self.names.filter { target.contains($0.1) }.map { $0.0 }
+            json[Self.key(for: SW2Buttons(rawValue: raw))] = parts.isEmpty ? "none" : parts.joined(separator: "&")
+        }
+        return json
+    }
+
+    /// Build from name pairs; entries with unknown names are skipped.
+    init(dictionary: [String: String]) {
+        for (source, target) in dictionary.sorted(by: { $0.key < $1.key }) {
+            try? set(source: source, target: target)
+        }
+    }
+
+    init() {}
+
+    /// Write the rules to the config file, in the format load() reads.
+    func save() throws {
+        let url = URL(fileURLWithPath: Self.configPath)
+        try FileManager.default.createDirectory(at: url.deletingLastPathComponent(),
+                                                withIntermediateDirectories: true)
+        let data = try JSONSerialization.data(withJSONObject: dictionary, options: [.prettyPrinted, .sortedKeys])
+        try data.write(to: url, options: .atomic)
+    }
+
     func apply(_ buttons: SW2Buttons) -> SW2Buttons {
         guard !table.isEmpty else { return buttons }
         // Buttons without a rule pass through. Rules read the physical

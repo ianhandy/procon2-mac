@@ -41,6 +41,21 @@ final class BLEController: NSObject {
     var subscribeToProReport = true
     private var proChar: CBCharacteristic?
 
+    /// Stable identifier of the connected controller on this Mac.
+    var connectedIdentifier: String? { peripheral?.identifier.uuidString }
+
+    /// Called instead of exiting when Bluetooth cannot be used (GUI use).
+    var onFatal: ((String) -> Void)?
+    private var stopped = false
+
+    /// Stop scanning, drop the link and do not reconnect.
+    func stop() {
+        stopped = true
+        guard let central else { return }
+        if central.state == .poweredOn { central.stopScan() }
+        if let peripheral { central.cancelPeripheralConnection(peripheral) }
+    }
+
     /// Late opt-in to the controller-specific report stream.
     func enableProReportNotifications() {
         guard let peripheral, let proChar else { return }
@@ -158,11 +173,13 @@ extension BLEController: CBCentralManagerDelegate, CBPeripheralDelegate {
     func centralManagerDidUpdateState(_ central: CBCentralManager) {
         switch central.state {
         case .poweredOn:
+            guard !stopped else { return }
             log("Bluetooth is on — scanning for the controller...")
             log("(Put it in pairing mode: hold the small sync button on top until the LEDs sweep.)")
             central.scanForPeripherals(withServices: nil, options: nil)
         case .unauthorized:
-            fail("Bluetooth permission denied. Allow it in System Settings → Privacy & Security → Bluetooth.")
+            let message = "Bluetooth permission denied. Allow it in System Settings → Privacy & Security → Bluetooth."
+            if let onFatal { onFatal(message) } else { fail(message) }
         case .poweredOff:
             log("Bluetooth is OFF — turn it on in Control Center; scan will start automatically.")
         default:
@@ -203,11 +220,13 @@ extension BLEController: CBCentralManagerDelegate, CBPeripheralDelegate {
         rumbleChar = nil
         proChar = nil
         onDisconnect?()
+        guard !stopped else { return }
         central.scanForPeripherals(withServices: nil, options: nil)
     }
 
     func centralManager(_ central: CBCentralManager, didFailToConnect peripheral: CBPeripheral, error: Error?) {
         log("Connect failed (\(error?.localizedDescription ?? "unknown")) — rescanning...")
+        guard !stopped else { return }
         central.scanForPeripherals(withServices: nil, options: nil)
     }
 

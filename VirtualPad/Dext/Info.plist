@@ -15,7 +15,7 @@
 	<key>CFBundleShortVersionString</key>
 	<string>1.0</string>
 	<key>CFBundleVersion</key>
-	<string>5</string>
+	<string>6</string>
 	<key>IOKitPersonalities</key>
 	<dict>
 		<key>VirtualProCon2</key>
@@ -46,6 +46,47 @@
 				<string>AppleUserHIDDevice</string>
 				<key>IOUserClass</key>
 				<string>VirtualProCon2Device</string>
+				<key>VPadSlot</key>
+				<integer>0</integer>
+			</dict>
+			<key>VirtualDeviceProperties1</key>
+			<dict>
+				<key>CFBundleIdentifierKernel</key>
+				<string>com.apple.iokit.IOHIDFamily</string>
+				<key>HIDDefaultBehavior</key>
+				<string></string>
+				<key>IOClass</key>
+				<string>AppleUserHIDDevice</string>
+				<key>IOUserClass</key>
+				<string>VirtualProCon2Device</string>
+				<key>VPadSlot</key>
+				<integer>1</integer>
+			</dict>
+			<key>VirtualDeviceProperties2</key>
+			<dict>
+				<key>CFBundleIdentifierKernel</key>
+				<string>com.apple.iokit.IOHIDFamily</string>
+				<key>HIDDefaultBehavior</key>
+				<string></string>
+				<key>IOClass</key>
+				<string>AppleUserHIDDevice</string>
+				<key>IOUserClass</key>
+				<string>VirtualProCon2Device</string>
+				<key>VPadSlot</key>
+				<integer>2</integer>
+			</dict>
+			<key>VirtualDeviceProperties3</key>
+			<dict>
+				<key>CFBundleIdentifierKernel</key>
+				<string>com.apple.iokit.IOHIDFamily</string>
+				<key>HIDDefaultBehavior</key>
+				<string></string>
+				<key>IOClass</key>
+				<string>AppleUserHIDDevice</string>
+				<key>IOUserClass</key>
+				<string>VirtualProCon2Device</string>
+				<key>VPadSlot</key>
+				<integer>3</integer>
 			</dict>
 		</dict>
 	</dict>

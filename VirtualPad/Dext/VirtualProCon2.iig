@@ -1,5 +1,5 @@
 // Root service of the dext. Matches on IOUserResources (no hardware
-// provider) and instantiates the virtual gamepad at startup.
+// provider) and owns the virtual gamepads: one at startup, more on request.
 #ifndef VirtualProCon2_h
 #define VirtualProCon2_h
 
@@ -11,6 +11,9 @@ class VirtualProCon2: public IOService
 public:
     virtual kern_return_t Start(IOService * provider) override;
     virtual kern_return_t Stop(IOService * provider) override;
+
+    // Create or terminate pads so that exactly `count` exist.
+    void setPadCount(uint32_t count) LOCALONLY;
 };
 
 #endif

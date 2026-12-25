@@ -3,6 +3,7 @@
 #include <HIDDriverKit/HIDDriverKit.h>
 
 #include "VirtualProCon2Device.h"
+#include "PadControl.h"
 
 #define LOG(fmt, ...) os_log(OS_LOG_DEFAULT, "VirtualProCon2Device: " fmt, ##__VA_ARGS__)
 
@@ -17,6 +18,8 @@
 #endif
 
 static const uint8_t kControlReportID = 0x7F;
+// Feature report 0x7E: [0x7E, count] asks the driver for that many pads.
+static const uint8_t kPadCountReportID = 0x7E;
 
 #if VPAD_IDENTITY_DUALSENSE
 
@@ -89,6 +92,10 @@ static const uint8_t kReportDescriptor[] = {
     0x09, 0x26,        //   Usage (0x26)
     0x95, 0x3F,        //   Report Count (63)
     0xB1, 0x02,        //   Feature (Data,Var,Abs)
+    0x85, 0x7E,        //   Report ID (126) pad count request
+    0x09, 0x7E,        //   Usage (0x7E)
+    0x95, 0x08,        //   Report Count (8)
+    0xB1, 0x02,        //   Feature (Data,Var,Abs)
     0x85, 0x7F,        //   Report ID (127) bridge control channel
     0x09, 0x7F,        //   Usage (0x7F)
     0x95, 0x40,        //   Report Count (64)
@@ -110,7 +117,7 @@ static void put16(uint8_t * p, int16_t v)
 
 // Static replies to the feature reports a DualSense host reads on connect.
 // Returns the reply length including the report ID byte, or 0 if unknown.
-static uint32_t staticFeatureReport(uint8_t reportID, uint8_t * out, uint32_t capacity)
+static uint32_t staticFeatureReport(uint8_t reportID, uint32_t slot, uint8_t * out, uint32_t capacity)
 {
     if (capacity < 64) {
         return 0;
@@ -140,7 +147,8 @@ static uint32_t staticFeatureReport(uint8_t reportID, uint8_t * out, uint32_t ca
     }
     case 0x09: {
         // Pairing info: controller MAC in bytes 1..6 (locally administered).
-        const uint8_t mac[6] = { 0x69, 0x20, 0x7E, 0x05, 0x02, 0x02 };
+        // Distinct per pad: hosts use it to tell controllers apart.
+        const uint8_t mac[6] = { static_cast<uint8_t>(0x69 + slot), 0x20, 0x7E, 0x05, 0x02, 0x02 };
         memcpy(out + 1, mac, sizeof(mac));
         return 20;
     }
@@ -171,6 +179,8 @@ static const uint8_t kReportDescriptor[] = {
     0x31, 0x09, 0x33, 0x09, 0x35, 0x26, 0xff, 0x0f, 0x95, 0x04, 0x75, 0x0c,
     0x81, 0x02, 0xc0, 0x05, 0xff, 0x09, 0x02, 0x26, 0xff, 0x00, 0x95, 0x34,
     0x75, 0x08, 0x81, 0x02, 0x85, 0x02, 0x09, 0x01, 0x95, 0x3f, 0x91, 0x02,
+    // Feature report 0x7E: 8 bytes, pad count request
+    0x85, 0x7e, 0x09, 0x04, 0x95, 0x08, 0x75, 0x08, 0xb1, 0x02,
     // Feature report 0x7F: 64 bytes vendor control channel
     0x85, 0x7f, 0x09, 0x03, 0x96, 0x40, 0x00, 0x75, 0x08, 0xb1, 0x02,
     0xc0,
@@ -182,7 +192,7 @@ static const uint32_t kVersionNumber = 0x0201;
 static const char * kProductName = "Switch 2 Pro Controller";
 static const char * kManufacturer = "Nintendo";
 
-static uint32_t staticFeatureReport(uint8_t, uint8_t *, uint32_t)
+static uint32_t staticFeatureReport(uint8_t, uint32_t, uint8_t *, uint32_t)
 {
     return 0;
 }
@@ -194,7 +204,22 @@ struct VirtualProCon2Device_IVars {
     uint8_t rumble[64];
     uint32_t rumbleLength = 0;
     uint64_t rumbleSeq = 0; // increments on every new output report
+    uint32_t slot = 0;      // which pad this is, 0...kMaxPads-1
 };
+
+// The slot number comes from the properties this pad was created with.
+static uint32_t readSlot(IOService * service)
+{
+    uint32_t slot = 0;
+    OSDictionary * properties = nullptr;
+    if (service->CopyProperties(&properties) == kIOReturnSuccess && properties) {
+        if (auto number = OSDynamicCast(OSNumber, properties->getObject("VPadSlot"))) {
+            slot = number->unsigned32BitValue();
+        }
+        properties->release();
+    }
+    return slot < kMaxPads ? slot : 0;
+}
 
 bool VirtualProCon2Device::init()
 {
@@ -217,6 +242,8 @@ OSDictionary * VirtualProCon2Device::newDeviceDescription(void)
     if (!dict) {
         return nullptr;
     }
+    const uint32_t slot = readSlot(this);
+    ivars->slot = slot;
 
     struct Entry { const char * key; uint32_t value; };
     const Entry numbers[] = {
@@ -226,7 +253,7 @@ OSDictionary * VirtualProCon2Device::newDeviceDescription(void)
         { "CountryCode", 0 },
         // A stable, nonzero location keeps apps from treating the pad as
         // hotplug churn across bridge restarts.
-        { "LocationID", 0x50433201 },
+        { "LocationID", 0x50433201 + slot },
     };
     for (auto & e : numbers) {
         if (auto n = OSNumber::withNumber(e.value, 32)) {
@@ -235,13 +262,21 @@ OSDictionary * VirtualProCon2Device::newDeviceDescription(void)
         }
     }
 
+    // The bridge finds the virtual pads by serial number: the first is
+    // "procon2-virtual", the others "procon2-virtual-2" and up.
+    char serial[32] = "procon2-virtual";
+    if (slot > 0) {
+        const size_t end = strlen(serial);
+        serial[end] = '-';
+        serial[end + 1] = static_cast<char>('1' + slot); // slots 1...3 -> "2"..."4"
+        serial[end + 2] = '\0';
+    }
     struct SEntry { const char * key; const char * value; };
     const SEntry strings[] = {
         { "Transport", "USB" },
         { "Product", kProductName },
         { "Manufacturer", kManufacturer },
-        // The bridge finds the virtual pad by this serial number.
-        { "SerialNumber", "procon2-virtual" },
+        { "SerialNumber", serial },
     };
     for (auto & s : strings) {
         if (auto str = OSString::withCString(s.value)) {
@@ -296,6 +331,8 @@ kern_return_t VirtualProCon2Device::setReport(IOMemoryDescriptor * report,
                     }
                     buffer->release();
                 }
+            } else if (reportType == kIOHIDReportTypeFeature && bytes[0] == kPadCountReportID) {
+                VirtualProCon2RequestPadCount(bytes[1]);
             } else if (reportType == kIOHIDReportTypeOutput) {
                 // Rumble/effects from games: queue for the bridge to drain.
                 uint64_t copyLen = length > sizeof(ivars->rumble) ? sizeof(ivars->rumble) : length;
@@ -332,9 +369,10 @@ kern_return_t VirtualProCon2Device::getReport(IOMemoryDescriptor * report,
             uint64_t length = map->GetLength();
             uint8_t * out = reinterpret_cast<uint8_t *>(address);
 
-            if (address && length >= 2 && reportID != 0 && reportID != kControlReportID) {
+            if (address && length >= 2 && reportID != 0 && reportID != kControlReportID
+                    && reportID != kPadCountReportID) {
                 uint8_t reply[64];
-                uint32_t n = staticFeatureReport(reportID, reply, sizeof(reply));
+                uint32_t n = staticFeatureReport(reportID, ivars->slot, reply, sizeof(reply));
                 if (n > 0) {
                     if (n > length) {
                         n = static_cast<uint32_t>(length);
@@ -343,7 +381,7 @@ kern_return_t VirtualProCon2Device::getReport(IOMemoryDescriptor * report,
                     replyLength = n;
                     result = kIOReturnSuccess;
                 }
-            } else if (address && length >= 10) {
+            } else if (address && length >= 10 && reportID != kPadCountReportID) {
                 // Control channel layout: [0]=0x7F, [1]=output report length,
                 // [2..9]=sequence, [10..]=latest output report bytes.
                 memset(out, 0, length);

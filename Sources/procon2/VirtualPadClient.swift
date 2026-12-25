@@ -40,7 +40,23 @@ final class VirtualPadClient {
 
     private(set) var identity: Identity = .dualSense
 
-    func connect() throws {
+    /// Serial number of the virtual pad in a slot (0...3).
+    static func serial(slot: Int) -> String {
+        slot == 0 ? "procon2-virtual" : "procon2-virtual-\(slot + 1)"
+    }
+
+    /// Ask the driver to keep `count` virtual pads alive (1...4). Send it to
+    /// any open pad. Fails on drivers older than build 6.
+    @discardableResult
+    func requestPadCount(_ count: Int) -> Bool {
+        guard let device else { return false }
+        var buf = [UInt8](repeating: 0, count: 9)
+        buf[0] = 0x7E
+        buf[1] = UInt8(max(1, min(4, count)))
+        return IOHIDDeviceSetReport(device, kIOHIDReportTypeFeature, 0x7E, buf, buf.count) == kIOReturnSuccess
+    }
+
+    func connect(slot: Int = 0) throws {
         // The virtual pad is distinguished from real hardware by its serial
         // number. The identity is baked into the driver at build time, so
         // probe for each one.
@@ -49,7 +65,7 @@ final class VirtualPadClient {
             IOHIDManagerSetDeviceMatching(manager, [
                 kIOHIDVendorIDKey: candidate.ids.vendor,
                 kIOHIDProductIDKey: candidate.ids.product,
-                kIOHIDSerialNumberKey: "procon2-virtual",
+                kIOHIDSerialNumberKey: Self.serial(slot: slot),
             ] as CFDictionary)
             IOHIDManagerOpen(manager, IOOptionBits(kIOHIDOptionsTypeNone))
             guard let device = (IOHIDManagerCopyDevices(manager) as? Set<IOHIDDevice>)?.first else {

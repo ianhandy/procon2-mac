@@ -3,8 +3,12 @@ import Foundation
 // Line-buffer stdout even when redirected to a file (launchd log).
 setvbuf(stdout, nil, _IOLBF, 0)
 
+/// Optional second destination for log lines (the GUI's log pane).
+var logSink: ((String) -> Void)?
+
 func log(_ message: String) {
     print(message)
+    logSink?(message)
 }
 
 func fail(_ message: String) -> Never {
@@ -40,6 +44,7 @@ COMMANDS:
                     --no-map-file  ignore ~/.config/procon2/remap.json
                     --debug      print raw input reports and command replies
                     --led <hex>  player LED bits (default 01, 00 = leave as is)
+  gui               Open the window for status and button remapping
   remap             Show the active button remap and valid button names
   steam             Launch Steam with the ProCon 2 button mapping
   status            Show whether a controller is connected / enabled
@@ -53,7 +58,10 @@ TYPICAL FLOW:
 """
 
 let arguments = Array(CommandLine.arguments.dropFirst())
-let command = arguments.first ?? "help"
+// Launched as an app bundle (double-click), there are no useful arguments:
+// open the GUI.
+let inAppBundle = Bundle.main.bundlePath.hasSuffix(".app")
+let command = inAppBundle && (arguments.first?.hasPrefix("-") ?? true) ? "gui" : (arguments.first ?? "help")
 
 switch command {
 case "enable":
@@ -234,6 +242,21 @@ case "padtest":
     print("input reports received back: \(pad.inputReportsSeen)")
     print("last:", pad.lastInputReport.map { String(format: "%02x", $0) }.joined(separator: " "))
 
+case "padcount":
+    // Ask the driver for N virtual pads (1...4) and report which exist.
+    let pad = VirtualPadClient()
+    do { try pad.connect() } catch { fail("\(error)") }
+    if let count = arguments.dropFirst().compactMap({ Int($0) }).first {
+        print("request \(count) pads:", pad.requestPadCount(count) ? "accepted" : "REFUSED (driver older than build 6?)")
+        Thread.sleep(forTimeInterval: 1.5)
+    }
+    for slot in 0..<4 {
+        let probe = VirtualPadClient()
+        let present = (try? probe.connect(slot: slot)) != nil
+        print("slot \(slot) (\(VirtualPadClient.serial(slot: slot))):", present ? "present" : "absent")
+        probe.disconnect()
+    }
+
 case "padwatch":
     // Watch what the virtual pad is reporting to the system right now
     // (for example while `procon2 bridge` runs in another terminal).
@@ -261,6 +284,9 @@ case "padwatch":
         print("accel x/y/z: \(s16(22)) \(s16(24)) \(s16(26))   (8192 = 1 g)")
         print("battery byte: 0x\(String(r[53], radix: 16))")
     }
+
+case "gui":
+    ProCon2App.main()
 
 case "selftest":
     // Deterministic dump of the DualSense translation, for checking the
