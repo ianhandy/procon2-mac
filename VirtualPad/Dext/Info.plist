@@ -15,7 +15,7 @@
 	<key>CFBundleShortVersionString</key>
 	<string>1.0</string>
 	<key>CFBundleVersion</key>
-	<string>3</string>
+	<string>5</string>
 	<key>IOKitPersonalities</key>
 	<dict>
 		<key>VirtualProCon2</key>
@@ -27,7 +27,7 @@
 			<key>IOClass</key>
 			<string>IOUserService</string>
 			<key>IOMatchCategory</key>
-			<string>com.caglayan.procon2.vpad.driver</string>
+			<string>$(PRODUCT_BUNDLE_IDENTIFIER)</string>
 			<key>IOProviderClass</key>
 			<string>IOUserResources</string>
 			<key>IOResourceMatch</key>
@@ -35,7 +35,7 @@
 			<key>IOUserClass</key>
 			<string>VirtualProCon2</string>
 			<key>IOUserServerName</key>
-			<string>com.caglayan.procon2.vpad.driver</string>
+			<string>$(PRODUCT_BUNDLE_IDENTIFIER)</string>
 			<key>VirtualDeviceProperties</key>
 			<dict>
 				<key>CFBundleIdentifierKernel</key>
@@ -50,6 +50,6 @@
 		</dict>
 	</dict>
 	<key>OSBundleUsageDescription</key>
-	<string>Provides a virtual Switch 2 Pro Controller for wireless play.</string>
+	<string>Provides a virtual game controller for wireless Switch 2 Pro Controller play.</string>
 </dict>
 </plist>

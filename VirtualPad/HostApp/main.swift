@@ -5,7 +5,7 @@ import SystemExtensions
 /// VirtualProCon2 driver extension. Run it once; the dext then stays
 /// registered with the OS until deactivated.
 final class ActivationDelegate: NSObject, OSSystemExtensionRequestDelegate, NSApplicationDelegate {
-    static let dextIdentifier = "com.caglayan.procon2.vpad.driver"
+    static let dextIdentifier = "com.ianhandy.procon2.vpad.driver"
     private let deactivate = CommandLine.arguments.contains("--deactivate")
 
     func applicationDidFinishLaunching(_ notification: Notification) {

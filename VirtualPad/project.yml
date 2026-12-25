@@ -1,8 +1,15 @@
 name: VirtualPad
 options:
-  bundleIdPrefix: com.caglayan.procon2
+  bundleIdPrefix: com.ianhandy.procon2
   deploymentTarget:
     macOS: "14.0"
+
+settings:
+  base:
+    DEVELOPMENT_TEAM: X5BKD97T2F
+    # Virtual pad identity: 1 = DualSense (Game Controller framework, SDL,
+    # browsers), 0 = wired Switch 2 Pro Controller (Steam/SDL only).
+    VPAD_IDENTITY_DUALSENSE: 1
 
 targets:
   VirtualPadDriver:
@@ -13,14 +20,17 @@ targets:
         excludes: ["Info.plist"]
     settings:
       base:
-        PRODUCT_BUNDLE_IDENTIFIER: com.caglayan.procon2.vpad.driver
-        PRODUCT_NAME: com.caglayan.procon2.vpad.driver
+        PRODUCT_BUNDLE_IDENTIFIER: com.ianhandy.procon2.vpad.driver
+        PRODUCT_NAME: com.ianhandy.procon2.vpad.driver
         INFOPLIST_FILE: Dext/Info.plist
         CODE_SIGN_ENTITLEMENTS: Dext/Dext.entitlements
         SDKROOT: driverkit
         DRIVERKIT_DEPLOYMENT_TARGET: "23.0"
         CODE_SIGN_STYLE: Automatic
         CLANG_CXX_LANGUAGE_STANDARD: gnu++17
+        GCC_PREPROCESSOR_DEFINITIONS:
+          - "$(inherited)"
+          - "VPAD_IDENTITY_DUALSENSE=$(VPAD_IDENTITY_DUALSENSE)"
     dependencies:
       - sdk: HIDDriverKit.framework
 
@@ -36,7 +46,7 @@ targets:
         LSUIElement: true
     settings:
       base:
-        PRODUCT_BUNDLE_IDENTIFIER: com.caglayan.procon2.virtualpad-host
+        PRODUCT_BUNDLE_IDENTIFIER: com.ianhandy.procon2.virtualpad-host
         CODE_SIGN_ENTITLEMENTS: HostApp/HostApp.entitlements
         CODE_SIGN_STYLE: Automatic
         ENABLE_HARDENED_RUNTIME: true

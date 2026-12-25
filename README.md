@@ -164,3 +164,56 @@ Licensed under the [MIT License](LICENSE).
   - Beware: other community scripts send `30 01 00 30 …` as "SET_LED" to the
     wrong characteristic — that's misread protocol (0x01 is the *response*
     marker) and produces undefined behavior.
+
+## Fork: DualSense identity (branch `dualsense-identity`)
+
+The upstream virtual pad impersonates the wired Pro Controller 2
+(`057E:2069`), which Steam and SDL understand but Apple's Game Controller
+framework does not. This branch adds a second driver identity, on by default,
+that presents the pad as a Sony DualSense over USB (`054C:0CE6`), a controller
+macOS supports natively.
+
+What the bridge does in DualSense mode:
+
+- Buttons, D-pad (as a hat), and sticks. Sticks use the controller's own
+  factory or user calibration, read from flash over BLE, with nominal values
+  as a fallback.
+- Gyro and accelerometer forwarding (IMU feature bit enabled over BLE, axes
+  and scale converted to the DualSense layout). `--no-imu` turns it off.
+- Battery level from the reported cell voltage.
+- Rumble: DualSense motor levels are translated into Switch 2 HD rumble frames.
+
+Button mapping is positional: B is Cross, A is Circle, Y is Square, X is
+Triangle, Minus is Create, Plus is Options, Home is PS, Capture is the
+touchpad click, C is mute. GL/GR are sent on the DualSense Edge paddle bits,
+which standard DualSense hosts ignore.
+
+Remap buttons with `--map` on `procon2 bridge`, or persistently in
+`~/.config/procon2/remap.json` (`--map` overrides the file per button):
+
+```
+procon2 bridge --map GL=LStick,GR=RStick      # paddles as stick clicks
+procon2 bridge --map A=B,B=A,X=Y,Y=X          # label-based face buttons
+procon2 remap                                 # show active remap and names
+```
+
+```json
+{ "GL": "LStick", "GR": "RStick", "C": "none" }
+```
+
+Names are the Pro Controller 2 labels (`a b x y l r zl zr minus plus home
+capture c lstick rstick up down left right gl gr`), `none` disables a button,
+and `A&B` presses two targets at once. Remapping needs no driver rebuild.
+
+Choose the identity at build time with `VPAD_IDENTITY_DUALSENSE` in
+`VirtualPad/project.yml` (1 = DualSense, 0 = Pro Controller 2), bump
+`CFBundleVersion` in `Dext/Info.plist`, rebuild, and re-run the host app.
+`procon2 bridge` detects the installed identity on its own.
+
+`procon2 selftest` prints deterministic encoder output for checking the
+translation without hardware.
+
+Protocol sources for this work: ndeadly/switch2_controller_research (report
+layout, feature flags, flash commands), SDL's `SDL_hidapi_switch2.c` and
+`SDL_hidapi_ps5.c` (calibration, axis conventions, HD rumble packing), and
+JoyCon2Mac (DualSense emulation approach).

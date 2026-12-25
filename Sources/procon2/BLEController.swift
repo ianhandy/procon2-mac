@@ -18,6 +18,8 @@ final class BLEController: NSObject {
     static let commandChar = CBUUID(string: "649D4AC9-8EB7-4E6C-AF44-1EA54FE5F005")
     static let rumbleCmdCharUUID = CBUUID(string: "3DACBC7E-6955-40B5-8EAF-6F9809E8B379")
     static let ackCharUUID = CBUUID(string: "C765A961-D9D8-4D36-A20A-5315B111836A")
+    //   0x000E Pro Controller 2 input report 0x09 → 7492866C-…-C0F8 (notify)
+    static let proInputCharUUID = CBUUID(string: "7492866C-EC3E-4619-8258-32755FFCC0F8")
 
     private var central: CBCentralManager!
     private var peripheral: CBPeripheral?
@@ -29,6 +31,31 @@ final class BLEController: NSObject {
     /// Called with frames from any non-input notify characteristic (ACKs etc.),
     /// tagged with a short UUID prefix so channels can be told apart.
     var onCommandResponse: ((String, [UInt8]) -> Void)?
+    /// Called with the controller-specific input report (0x09 on the Pro
+    /// Controller 2). When unset, those frames go to onCommandResponse.
+    var onProReport: (([UInt8]) -> Void)?
+    /// The controller streams input on only one report characteristic at a
+    /// time, and prefers its own report (0x09) once that one is subscribed.
+    /// Set this to false before start() to subscribe to the common report
+    /// (0x05) alone, which is the format that carries decodable IMU data.
+    var subscribeToProReport = true
+    private var proChar: CBCharacteristic?
+
+    /// Late opt-in to the controller-specific report stream.
+    func enableProReportNotifications() {
+        guard let peripheral, let proChar else { return }
+        peripheral.setNotifyValue(true, for: proChar)
+    }
+
+    /// One-shot read of the controller-specific report (for the battery
+    /// byte); the value arrives through onProReport.
+    func readProReport() {
+        guard let peripheral, let proChar else { return }
+        peripheral.readValue(for: proChar)
+    }
+
+    /// Called when the controller drops the link (before rescanning starts).
+    var onDisconnect: (() -> Void)?
 
     /// BLE input notification layout (differs from USB!):
     ///   [4..7]  button field, little-endian u32, BLE bit order
@@ -60,6 +87,51 @@ final class BLEController: NSObject {
 
         return InputReport(buttons: buttons, leftStick: (lx, ly), rightStick: (rx, ry), raw: data)
     }
+
+    /// IMU sample from the common input report (motion block at 0x2A:
+    /// timestamp u32, temperature i16, accel xyz i16, gyro xyz i16). Present
+    /// only after the IMU feature bit is enabled; nil until then.
+    static func motion(bleData data: [UInt8]) -> DualSense.Motion? {
+        guard data.count >= 0x3C else { return nil }
+        let timestamp = UInt32(data[0x2A]) | UInt32(data[0x2B]) << 8
+            | UInt32(data[0x2C]) << 16 | UInt32(data[0x2D]) << 24
+        func s16(_ o: Int) -> Int { Int(Int16(bitPattern: UInt16(data[o]) | UInt16(data[o + 1]) << 8)) }
+        let motion = DualSense.Motion(accel: (s16(0x30), s16(0x32), s16(0x34)),
+                                      gyro: (s16(0x36), s16(0x38), s16(0x3A)))
+        // Some units leave the timestamp at zero, so also accept any nonzero
+        // accelerometer reading (gravity makes a live sensor nonzero).
+        let live = timestamp != 0 || motion.accel.x != 0 || motion.accel.y != 0 || motion.accel.z != 0
+        return live ? motion : nil
+    }
+
+    /// Battery voltage in millivolts from the common input report, or nil
+    /// when the field is absent.
+    static func batteryMillivolts(bleData data: [UInt8]) -> Int? {
+        guard data.count >= 0x21 else { return nil }
+        let mv = Int(data[0x1F]) | Int(data[0x20]) << 8
+        return mv > 0 ? mv : nil
+    }
+
+    /// Select-input-report command (0x03/0x0A) asking for the common report
+    /// 0x05, the one whose IMU block has a documented layout. The controller
+    /// defaults to its own report (0x09) on power-up.
+    static let selectCommonReportCommand: [UInt8] =
+        [0x03, 0x91, 0x01, 0x0A, 0x00, 0x04, 0x00, 0x00, 0x05, 0x00, 0x00, 0x00]
+
+    /// Battery from the Pro report's power byte: bit 0 external power,
+    /// bit 1 charging, bits 2...5 level 0...9.
+    static func power(proData data: [UInt8]) -> (level: Int, charging: Bool)? {
+        guard data.count >= 2 else { return nil }
+        return (Int((data[1] >> 2) & 0x0F), data[1] & 0x02 != 0)
+    }
+
+    /// Feature-select commands (0x0C) that turn on IMU data in the input
+    /// report: set the feature mask, then enable buttons, sticks, IMU and
+    /// rumble (0x27), the same mask the console and SDL use.
+    static let enableIMUCommands: [[UInt8]] = [
+        [0x0C, 0x91, 0x01, 0x02, 0x00, 0x04, 0x00, 0x00, 0x27, 0x00, 0x00, 0x00],
+        [0x0C, 0x91, 0x01, 0x04, 0x00, 0x04, 0x00, 0x00, 0x27, 0x00, 0x00, 0x00],
+    ]
 
     func start(onReady: (() -> Void)? = nil, onReport: @escaping ([UInt8]) -> Void) {
         self.onReport = onReport
@@ -128,6 +200,9 @@ extension BLEController: CBCentralManagerDelegate, CBPeripheralDelegate {
         log("Controller disconnected" + (error.map { " (\($0.localizedDescription))" } ?? "") + " — rescanning...")
         inputChar = nil
         outputChar = nil
+        rumbleChar = nil
+        proChar = nil
+        onDisconnect?()
         central.scanForPeripherals(withServices: nil, options: nil)
     }
 
@@ -166,8 +241,11 @@ extension BLEController: CBCentralManagerDelegate, CBPeripheralDelegate {
             log("No notify characteristic found in the Nintendo service.")
             return
         }
-        // Subscribe to everything that can notify — ACKs included.
+        proChar = chars.first { $0.uuid == Self.proInputCharUUID }
+        // Subscribe to everything that can notify (ACKs included), except
+        // the controller-specific report when the caller opted out.
         for char in chars where char.properties.contains(.notify) {
+            if char.uuid == Self.proInputCharUUID && !subscribeToProReport { continue }
             peripheral.setNotifyValue(true, for: char)
         }
         if let outputChar {
@@ -182,6 +260,8 @@ extension BLEController: CBCentralManagerDelegate, CBPeripheralDelegate {
         guard let data = characteristic.value else { return }
         if characteristic == inputChar {
             onReport?([UInt8](data))
+        } else if characteristic.uuid == Self.proInputCharUUID, let onProReport {
+            onProReport([UInt8](data))
         } else {
             onCommandResponse?(String(characteristic.uuid.uuidString.prefix(8)), [UInt8](data))
         }

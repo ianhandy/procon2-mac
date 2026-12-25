@@ -4,15 +4,30 @@ import Foundation
 /// provided by the VirtualProCon2 driver extension → games. Rumble flows the
 /// other way. Runs as a normal user process.
 enum Bridge {
-    static func run(ledBits: UInt8 = 0x01) {
+    static func run(ledBits: UInt8 = 0x01, imu: Bool = true, remap: ButtonRemap = ButtonRemap(),
+                    debug: Bool = false) {
         let pad = VirtualPadClient()
         do {
             try pad.connect()
         } catch {
             fail("\(error)")
         }
-        log("Connected to the virtual gamepad — apps now see a 'Switch 2 Pro Controller'.")
+        log("Connected to the virtual gamepad. Apps now see a '\(pad.identity.name)'.")
+        if !remap.isEmpty {
+            log("Button remap: \(remap.summary)")
+        }
 
+        // The driver's identity decides the report format the bridge speaks.
+        switch pad.identity {
+        case .dualSense:
+            runDualSense(pad: pad, ledBits: ledBits, imu: imu, remap: remap, debug: debug)
+        case .proController2:
+            runProCon2(pad: pad, ledBits: ledBits, remap: remap)
+        }
+    }
+
+    /// Original mode: re-encode BLE input as the wired Pro Controller 2 report.
+    private static func runProCon2(pad: VirtualPadClient, ledBits: UInt8, remap: ButtonRemap) {
         let ble = BLEController()
         var frameCounter: UInt8 = 0
         var lastRumbleActivity: Date?
@@ -71,7 +86,7 @@ enum Bridge {
             frameCounter &+= 1
             buf[2] = 0x1F // constant observed on the wired controller
 
-            let bits = report.buttons.rawValue
+            let bits = remap.apply(report.buttons).rawValue
             buf[3] = UInt8(bits & 0xFF)
             buf[4] = UInt8((bits >> 8) & 0xFF)
             buf[5] = UInt8((bits >> 16) & 0xFF)

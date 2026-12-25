@@ -6,10 +6,161 @@
 
 #define LOG(fmt, ...) os_log(OS_LOG_DEFAULT, "VirtualProCon2Device: " fmt, ##__VA_ARGS__)
 
+// Identity is chosen at build time (see VPAD_IDENTITY in project.yml):
+//   VPAD_IDENTITY_DUALSENSE=1  Sony DualSense over USB (054C:0CE6). Apple's
+//                              Game Controller framework, SDL and browsers
+//                              all support it natively.
+//   VPAD_IDENTITY_DUALSENSE=0  Wired Switch 2 Pro Controller (057E:2069).
+//                              Understood by Steam/SDL only.
+#ifndef VPAD_IDENTITY_DUALSENSE
+#define VPAD_IDENTITY_DUALSENSE 1
+#endif
+
 static const uint8_t kControlReportID = 0x7F;
 
+#if VPAD_IDENTITY_DUALSENSE
+
+// DualSense USB report layout: 64-byte input report 0x01, 48-byte output
+// report 0x02, plus the feature reports hosts probe on connect (0x05 IMU
+// calibration, 0x09 pairing info, 0x20 firmware info) and our vendor
+// feature report 0x7F, the bridge's control channel.
+static const uint8_t kReportDescriptor[] = {
+    0x05, 0x01,        // Usage Page (Generic Desktop)
+    0x09, 0x05,        // Usage (Game Pad)
+    0xA1, 0x01,        // Collection (Application)
+    0x85, 0x01,        //   Report ID (1)
+    0x09, 0x30,        //   Usage (X)   left stick X
+    0x09, 0x31,        //   Usage (Y)   left stick Y
+    0x09, 0x32,        //   Usage (Z)   right stick X
+    0x09, 0x35,        //   Usage (Rz)  right stick Y
+    0x09, 0x33,        //   Usage (Rx)  L2
+    0x09, 0x34,        //   Usage (Ry)  R2
+    0x15, 0x00,        //   Logical Minimum (0)
+    0x26, 0xFF, 0x00,  //   Logical Maximum (255)
+    0x75, 0x08,        //   Report Size (8)
+    0x95, 0x06,        //   Report Count (6)
+    0x81, 0x02,        //   Input (Data,Var,Abs)
+    0x06, 0x00, 0xFF,  //   Usage Page (Vendor 0xFF00)
+    0x09, 0x20,        //   Usage (0x20)  packet counter
+    0x95, 0x01,        //   Report Count (1)
+    0x81, 0x02,        //   Input (Data,Var,Abs)
+    0x05, 0x01,        //   Usage Page (Generic Desktop)
+    0x09, 0x39,        //   Usage (Hat switch)
+    0x15, 0x00,        //   Logical Minimum (0)
+    0x25, 0x07,        //   Logical Maximum (7)
+    0x35, 0x00,        //   Physical Minimum (0)
+    0x46, 0x3B, 0x01,  //   Physical Maximum (315)
+    0x65, 0x14,        //   Unit (Degrees)
+    0x75, 0x04,        //   Report Size (4)
+    0x95, 0x01,        //   Report Count (1)
+    0x81, 0x42,        //   Input (Data,Var,Abs,Null)
+    0x65, 0x00,        //   Unit (None)
+    0x05, 0x09,        //   Usage Page (Button)
+    0x19, 0x01,        //   Usage Minimum (1)
+    0x29, 0x0F,        //   Usage Maximum (15)
+    0x15, 0x00,        //   Logical Minimum (0)
+    0x25, 0x01,        //   Logical Maximum (1)
+    0x75, 0x01,        //   Report Size (1)
+    0x95, 0x0F,        //   Report Count (15)
+    0x81, 0x02,        //   Input (Data,Var,Abs)
+    0x06, 0x00, 0xFF,  //   Usage Page (Vendor 0xFF00)
+    0x09, 0x21,        //   Usage (0x21)
+    0x95, 0x0D,        //   Report Count (13)
+    0x81, 0x02,        //   Input (Data,Var,Abs)
+    0x09, 0x22,        //   Usage (0x22)  sensors, touch, battery
+    0x15, 0x00,        //   Logical Minimum (0)
+    0x26, 0xFF, 0x00,  //   Logical Maximum (255)
+    0x75, 0x08,        //   Report Size (8)
+    0x95, 0x34,        //   Report Count (52)
+    0x81, 0x02,        //   Input (Data,Var,Abs)
+    0x85, 0x02,        //   Report ID (2)  effects: rumble, LEDs
+    0x09, 0x23,        //   Usage (0x23)
+    0x95, 0x2F,        //   Report Count (47)
+    0x91, 0x02,        //   Output (Data,Var,Abs)
+    0x85, 0x05,        //   Report ID (5)  IMU calibration
+    0x09, 0x33,        //   Usage (0x33)
+    0x95, 0x28,        //   Report Count (40)
+    0xB1, 0x02,        //   Feature (Data,Var,Abs)
+    0x85, 0x09,        //   Report ID (9)  pairing info
+    0x09, 0x24,        //   Usage (0x24)
+    0x95, 0x13,        //   Report Count (19)
+    0xB1, 0x02,        //   Feature (Data,Var,Abs)
+    0x85, 0x20,        //   Report ID (32) firmware info
+    0x09, 0x26,        //   Usage (0x26)
+    0x95, 0x3F,        //   Report Count (63)
+    0xB1, 0x02,        //   Feature (Data,Var,Abs)
+    0x85, 0x7F,        //   Report ID (127) bridge control channel
+    0x09, 0x7F,        //   Usage (0x7F)
+    0x95, 0x40,        //   Report Count (64)
+    0xB1, 0x02,        //   Feature (Data,Var,Abs)
+    0xC0,              // End Collection
+};
+
+static const uint32_t kVendorID = 0x054C;
+static const uint32_t kProductID = 0x0CE6;
+static const uint32_t kVersionNumber = 0x0100;
+static const char * kProductName = "DualSense Wireless Controller";
+static const char * kManufacturer = "Sony Interactive Entertainment";
+
+static void put16(uint8_t * p, int16_t v)
+{
+    p[0] = static_cast<uint8_t>(v & 0xFF);
+    p[1] = static_cast<uint8_t>((v >> 8) & 0xFF);
+}
+
+// Static replies to the feature reports a DualSense host reads on connect.
+// Returns the reply length including the report ID byte, or 0 if unknown.
+static uint32_t staticFeatureReport(uint8_t reportID, uint8_t * out, uint32_t capacity)
+{
+    if (capacity < 64) {
+        return 0;
+    }
+    memset(out, 0, 64);
+    out[0] = reportID;
+    switch (reportID) {
+    case 0x05: {
+        // IMU calibration. The bridge forwards gyro at the Switch 2 scale
+        // (about 16.43 LSB per deg/s) and accel rescaled to 8192 LSB per g,
+        // so advertise reference points that make host calibration a no-op.
+        const int16_t gyroRef = 8874;   // raw reading at 540 deg/s
+        const int16_t gyroSpeed = 540;
+        const int16_t accelRef = 8192;  // raw reading at 1 g
+        // [1..6] gyro bias pitch/yaw/roll = 0
+        for (int axis = 0; axis < 3; axis++) {
+            put16(out + 7 + axis * 4, gyroRef);
+            put16(out + 9 + axis * 4, static_cast<int16_t>(-gyroRef));
+        }
+        put16(out + 19, gyroSpeed);
+        put16(out + 21, gyroSpeed);
+        for (int axis = 0; axis < 3; axis++) {
+            put16(out + 23 + axis * 4, accelRef);
+            put16(out + 25 + axis * 4, static_cast<int16_t>(-accelRef));
+        }
+        return 41;
+    }
+    case 0x09: {
+        // Pairing info: controller MAC in bytes 1..6 (locally administered).
+        const uint8_t mac[6] = { 0x69, 0x20, 0x7E, 0x05, 0x02, 0x02 };
+        memcpy(out + 1, mac, sizeof(mac));
+        return 20;
+    }
+    case 0x20: {
+        // Firmware info: build date/time strings, version at 44..45.
+        memcpy(out + 1, "Jun 10 2021", 11);
+        memcpy(out + 12, "07:30:00", 8);
+        out[44] = 0x24;
+        out[45] = 0x02;
+        return 64;
+    }
+    default:
+        return 0;
+    }
+}
+
+#else // Switch 2 Pro Controller identity
+
 // The wired Switch 2 Pro Controller's USB report descriptor (captured from
-// the real device), extended with vendor feature report 0x7F — the bridge's
+// the real device), extended with vendor feature report 0x7F, the bridge's
 // control channel.
 static const uint8_t kReportDescriptor[] = {
     0x05, 0x01, 0x09, 0x05, 0xa1, 0x01, 0x85, 0x05, 0x05, 0xff, 0x09, 0x01,
@@ -25,11 +176,24 @@ static const uint8_t kReportDescriptor[] = {
     0xc0,
 };
 
+static const uint32_t kVendorID = 0x057E;
+static const uint32_t kProductID = 0x2069;
+static const uint32_t kVersionNumber = 0x0201;
+static const char * kProductName = "Switch 2 Pro Controller";
+static const char * kManufacturer = "Nintendo";
+
+static uint32_t staticFeatureReport(uint8_t, uint8_t *, uint32_t)
+{
+    return 0;
+}
+
+#endif
+
 struct VirtualProCon2Device_IVars {
-    // Latest rumble output report from games, drained by the bridge.
+    // Latest output report from games (rumble/effects), drained by the bridge.
     uint8_t rumble[64];
     uint32_t rumbleLength = 0;
-    uint64_t rumbleSeq = 0; // increments on every new rumble report
+    uint64_t rumbleSeq = 0; // increments on every new output report
 };
 
 bool VirtualProCon2Device::init()
@@ -49,17 +213,20 @@ void VirtualProCon2Device::free()
 
 OSDictionary * VirtualProCon2Device::newDeviceDescription(void)
 {
-    auto dict = OSDictionary::withCapacity(8);
+    auto dict = OSDictionary::withCapacity(10);
     if (!dict) {
         return nullptr;
     }
 
     struct Entry { const char * key; uint32_t value; };
     const Entry numbers[] = {
-        { "VendorID", 0x057E },
-        { "ProductID", 0x2069 },
-        { "VersionNumber", 0x0201 },
+        { "VendorID", kVendorID },
+        { "ProductID", kProductID },
+        { "VersionNumber", kVersionNumber },
         { "CountryCode", 0 },
+        // A stable, nonzero location keeps apps from treating the pad as
+        // hotplug churn across bridge restarts.
+        { "LocationID", 0x50433201 },
     };
     for (auto & e : numbers) {
         if (auto n = OSNumber::withNumber(e.value, 32)) {
@@ -71,8 +238,9 @@ OSDictionary * VirtualProCon2Device::newDeviceDescription(void)
     struct SEntry { const char * key; const char * value; };
     const SEntry strings[] = {
         { "Transport", "USB" },
-        { "Product", "Switch 2 Pro Controller" },
-        { "Manufacturer", "Nintendo" },
+        { "Product", kProductName },
+        { "Manufacturer", kManufacturer },
+        // The bridge finds the virtual pad by this serial number.
         { "SerialNumber", "procon2-virtual" },
     };
     for (auto & s : strings) {
@@ -129,12 +297,13 @@ kern_return_t VirtualProCon2Device::setReport(IOMemoryDescriptor * report,
                     buffer->release();
                 }
             } else if (reportType == kIOHIDReportTypeOutput) {
-                // Rumble from games — queue for the bridge to drain.
+                // Rumble/effects from games: queue for the bridge to drain.
                 uint64_t copyLen = length > sizeof(ivars->rumble) ? sizeof(ivars->rumble) : length;
                 memcpy(ivars->rumble, bytes, copyLen);
                 ivars->rumbleLength = static_cast<uint32_t>(copyLen);
                 ivars->rumbleSeq++;
             }
+            // Other feature writes from hosts are accepted and ignored.
         }
         map->release();
     }
@@ -152,17 +321,31 @@ kern_return_t VirtualProCon2Device::getReport(IOMemoryDescriptor * report,
                                               OSAction * action)
 {
     kern_return_t result = kIOReturnUnsupported;
+    uint32_t replyLength = 0;
 
     if (reportType == kIOHIDReportTypeFeature && report) {
+        const uint8_t reportID = static_cast<uint8_t>(options & 0xFF);
         uint64_t address = 0;
         IOMemoryMap * map = nullptr;
         if (report->CreateMapping(0, 0, 0, 0, 0, &map) == kIOReturnSuccess && map) {
             address = map->GetAddress();
             uint64_t length = map->GetLength();
-            if (address && length >= 2) {
-                uint8_t * out = reinterpret_cast<uint8_t *>(address);
-                // Layout: [0]=0x7F, [1]=rumble length, [2..9]=sequence,
-                // [10..]=latest rumble report bytes.
+            uint8_t * out = reinterpret_cast<uint8_t *>(address);
+
+            if (address && length >= 2 && reportID != 0 && reportID != kControlReportID) {
+                uint8_t reply[64];
+                uint32_t n = staticFeatureReport(reportID, reply, sizeof(reply));
+                if (n > 0) {
+                    if (n > length) {
+                        n = static_cast<uint32_t>(length);
+                    }
+                    memcpy(out, reply, n);
+                    replyLength = n;
+                    result = kIOReturnSuccess;
+                }
+            } else if (address && length >= 10) {
+                // Control channel layout: [0]=0x7F, [1]=output report length,
+                // [2..9]=sequence, [10..]=latest output report bytes.
                 memset(out, 0, length);
                 out[0] = kControlReportID;
                 out[1] = static_cast<uint8_t>(ivars->rumbleLength);
@@ -170,6 +353,7 @@ kern_return_t VirtualProCon2Device::getReport(IOMemoryDescriptor * report,
                 uint64_t space = length - 10;
                 uint64_t copyLen = ivars->rumbleLength > space ? space : ivars->rumbleLength;
                 memcpy(out + 10, ivars->rumble, copyLen);
+                replyLength = static_cast<uint32_t>(length);
                 result = kIOReturnSuccess;
             }
             map->release();
@@ -177,7 +361,7 @@ kern_return_t VirtualProCon2Device::getReport(IOMemoryDescriptor * report,
     }
 
     if (action) {
-        CompleteReport(action, result, 0);
+        CompleteReport(action, result, replyLength);
     }
     return result;
 }
